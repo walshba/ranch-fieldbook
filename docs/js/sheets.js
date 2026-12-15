@@ -1,9 +1,10 @@
-// Optional, user-initiated Google access. No token is persisted or sent to our static host.
+// Only previously connected devices try to resume. Tokens stay in memory.
 import { validate } from './engine.js'
 import { openStore } from './storage.js'
 
 const scope = 'https://www.googleapis.com/auth/spreadsheets'
 const key = 'ranch-fieldbook:connection:' + new URL('../', import.meta.url).pathname
+const ticketKey=key+':reload'
 export function settings(clientId, deploymentId) {
   if (!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId || ''))
     throw Error('Enter the web client ID ending in .apps.googleusercontent.com.')
@@ -24,7 +25,7 @@ export function remember(config,active=true) {
     return true
   } catch { return false }
 }
-export const sheetStore=cfg=>openStore({source:null,scope:'sheet:'+cfg.deploymentId})
+export const sheetStore=cfg=>openStore({source:null,scope:'sheet:'+cfg.deploymentId,sheet:true})
 
 let scriptPromise
 export async function prepareGoogle(){
@@ -51,23 +52,66 @@ export function createSheets(config,fetcher=globalThis.fetch) {
   let token='', expiry=0
   function disconnect(){token='';expiry=0}
   const connected=()=>!!token&&Date.now()<expiry
-  // Call from a user click so mobile browsers allow the authorization popup.
-  function authorize(){
+
+  // Hand off a still-valid grant on a same-tab reload. Only a one-use random
+  // ticket enters tab storage. There is no token in storage, URLs or caches.
+  function leaving(){
+    try {
+      const worker=navigator.serviceWorker?.controller
+      if(!worker||!connected())return
+      const ticket=crypto.randomUUID()
+      sessionStorage.setItem(ticketKey,ticket)
+      worker.postMessage({kind:'fieldbook-leave',ticket,clientId,deploymentId,token,expiry})
+    }catch{/* The next page can use Google authorization instead. */}
+  }
+  async function restore(){
+    try {
+      const ticket=sessionStorage.getItem(ticketKey)
+      sessionStorage.removeItem(ticketKey)
+      const worker=navigator.serviceWorker?.controller
+      if(!ticket||!worker||performance.getEntriesByType('navigation')[0]?.type!=='reload')return false
+      const {port1,port2}=new MessageChannel()
+      const grant=await new Promise(resolve=>{
+        const timeout=setTimeout(()=>resolve(null),600)
+        port1.onmessage=event=>{clearTimeout(timeout);resolve(event.data)}
+        worker.postMessage({kind:'fieldbook-resume',ticket,clientId,deploymentId},[port2])
+      })
+      port1.close()
+      if(!grant?.token||!(grant.expiry>Date.now()))return false
+      token=grant.token
+      expiry=grant.expiry
+      return true
+    }catch{return false}
+  }
+  // On boot, ask only for an existing grant. If a browser blocks the popup
+  // or Google needs interaction, the user can reconnect from a direct tap.
+  function authorize(quiet=false){
     return new Promise((resolve,reject)=>{
+      let closed=false,timeout
+      function finish(error) {
+        if(closed)return
+        closed=true
+        clearTimeout(timeout)
+        if(error)reject(error)
+        else resolve()
+      }
       const client=globalThis.google.accounts.oauth2.initTokenClient({
         client_id:clientId,scope,include_granted_scopes:false,
-        error_callback:()=>reject(Error('Authorization closed. Enable pop-ups and try again.')),
+        error_callback:()=>finish(Error('Authorization closed. Enable pop-ups and try again.')),
         callback:result=>{
+          if(closed)return
           if(!result.access_token||result.error||!globalThis.google.accounts.oauth2.hasGrantedAllScopes(result,scope)){
-            reject(Error('Google did not grant the required Sheets access. Your draft is unchanged.'))
+            finish(Error('Google did not grant the required Sheets access. Your draft is unchanged.'))
             return
           }
-          token=result.access_token
           expiry=Date.now()+Math.max(0,Number(result.expires_in)-60)*1000
-          resolve()
+          if(!(expiry>Date.now()))return finish(Error('Google access expired. Reconnect to continue.'))
+          token=result.access_token
+          finish()
         }
       })
-      client.requestAccessToken({prompt:''})
+      timeout=setTimeout(()=>finish(Error('Reconnect to Google to continue.')),quiet?8000:120000)
+      try{client.requestAccessToken({prompt:quiet?'none':''})}catch(error){finish(error)}
     })
   }
 
@@ -108,5 +152,5 @@ export function createSheets(config,fetcher=globalThis.fetch) {
     if(!revision)throw Error('Read the spreadsheet before saving.')
     return run('saveFieldbook',[plan,revision])
   }
-  return {authorize,connected,disconnect,load:()=>run('loadFieldbook'),save}
+  return {authorize,connected,disconnect,leaving,restore,expiresIn:()=>Math.max(0,expiry-Date.now()),load:()=>run('loadFieldbook'),save}
 }

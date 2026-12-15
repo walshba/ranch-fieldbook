@@ -55,6 +55,13 @@ function same(a, b) {
     keys.every(key => Object.hasOwn(b, key) && same(a[key], b[key]))
 }
 
+// This optional field travels through the existing Metadata tab. Only an
+// actual edit advances it. Reading or retrying an offline save never does.
+function editedAt(plan) {
+  const time=plan?.fieldbookEditedAt
+  return Number.isSafeInteger(time)&&time>0&&time<8640000000000000 ? time : 0
+}
+
 const cacheKey=scope=>'ranch-fieldbook:v1:' + new URL('../', import.meta.url).pathname + ':' + scope
 let database
 // Photos can exceed localStorage even on a small board. Store each draft and
@@ -108,7 +115,8 @@ export function createStore(options = {}) {
   const otherTab = 'Another tab changed the browser draft. Export this copy before reloading.'
   let storage, lastRaw, damaged = false, persisted = false
   let storageWarning = '', loadWarning = '', request = 0
-  let base = null, plan = null, conflict = null
+  let base = null, plan = null, conflict = null, recovery = null
+  let remoteUpdates=0, resolutions=0
 
   try {
     storage = 'storage' in options ? options.storage : globalThis.localStorage
@@ -121,6 +129,7 @@ export function createStore(options = {}) {
       plan = draft
       base = prior
       conflict = pending
+      if(options.sheet && saved.recovery && !validate(saved.recovery).length) recovery=saved.recovery
       persisted = true
     }
   } catch {
@@ -144,7 +153,7 @@ export function createStore(options = {}) {
     if (damaged && !explicit) return snapshot()
     persisted = false
     try {
-      const next = JSON.stringify({ base, draft: plan, conflict })
+      const next = JSON.stringify({ base, draft: plan, conflict, ...(recovery ? {recovery} : {}) })
       if (storage?.commit) {
         return storage.commit(next).then(ok=>{
           persisted=ok
@@ -175,16 +184,35 @@ export function createStore(options = {}) {
 
   // Reconcile a downloaded revision with the base and current draft. This also
   // acknowledges a successful remote save when it matches the browser draft.
-  function receive(incoming) {
+  function receive(incoming,accepted=null) {
     const remote = structuredClone(checked(incoming))
+    const before=plan
     request++
     loadWarning = ''
-    if (!plan || same(plan, base) || same(plan, remote)) {
+    if (options.sheet && accepted) {
+      // An edit made during an upload belongs to the next write. Advancing
+      // the base here also handles a Sheets-normalized copy of the upload.
+      if (same(plan,accepted)) plan=remote
+      base=remote
+      conflict=null
+    } else if (!plan || same(plan, base) || same(plan, remote)) {
       base = plan = remote
       conflict = null
+    } else if (options.sheet) {
+      if (!same(remote,base)) {
+        // Prefer the sheet for tied or absent edit times. A draft made for
+        // an empty sheet cannot implicitly replace a populated workbook.
+        const keepLocal=base && editedAt(plan)>editedAt(remote)
+        recovery=keepLocal ? remote : plan
+        resolutions++
+        if (!keepLocal) plan=remote
+        base=remote
+      }
+      conflict=null
     } else {
       conflict = same(base, remote) ? null : remote
     }
+    if (options.sheet && !same(before,plan)) remoteUpdates++
     return persist()
   }
 
@@ -205,7 +233,9 @@ export function createStore(options = {}) {
   }
 
   function save(edited) {
-    plan = structuredClone(checked(edited))
+    const next=structuredClone(checked(edited))
+    if(options.sheet)next.fieldbookEditedAt=Math.max(Date.now(),editedAt(plan)+1)
+    plan=next
     if (conflict && same(plan, conflict)) {
       base = conflict
       conflict = null
@@ -223,5 +253,12 @@ export function createStore(options = {}) {
     return persist(true)
   }
 
-  return { get state() { return snapshot() }, load, receive, save, resolve }
+  return {
+    get state() { return snapshot() },
+    get hasRecovery() { return !!recovery },
+    get recovery() { return structuredClone(recovery) },
+    get remoteUpdates() { return remoteUpdates },
+    get resolutions() { return resolutions },
+    load, receive, save, resolve
+  }
 }

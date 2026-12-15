@@ -13,6 +13,29 @@ self.addEventListener('install',event=>{
   event.waitUntil(caches.open(cacheName).then(cache=>cache.addAll(assets)))
 })
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()))
+
+// Temporary memory only, scoped to the planner page and a random tab ticket.
+// A worker restart, expiration or one successful transfer discards the grant.
+const reloads=new Map()
+self.addEventListener('message',event=>{
+  const page=event.source
+  if(page?.type!=='window'||event.origin!==self.location.origin)return
+  const url=new URL(page.url)
+  if(![scope,scope+'index.html'].includes(url.origin+url.pathname))return
+  const {kind,ticket,clientId,deploymentId,token,expiry}=event.data||{}
+  if(typeof ticket!=='string'||ticket.length!==36)return
+  if(kind==='fieldbook-leave'&&typeof token==='string'&&expiry>Date.now()){
+    reloads.set(ticket,{clientId,deploymentId,token,expiry,until:Date.now()+15000})
+    setTimeout(()=>reloads.delete(ticket),15000)
+  }else if(kind==='fieldbook-resume'&&event.ports[0]){
+    const grant=reloads.get(ticket)
+    reloads.delete(ticket)
+    const valid=grant&&grant.clientId===clientId&&grant.deploymentId===deploymentId&&
+      grant.until>Date.now()&&grant.expiry>Date.now()
+    event.ports[0].postMessage(valid?{token:grant.token,expiry:grant.expiry}:null)
+  }
+})
+
 self.addEventListener('fetch',event=>{
   const {request}=event
   if(request.method!=='GET'||!assets.includes(request.url))return

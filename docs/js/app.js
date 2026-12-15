@@ -26,7 +26,17 @@ let store=await openStore({scope:'fieldbook',source})
 let state=store.state,plan=state.plan,tab=pageName(),duration=2,filters=initialFilters()
 let pendingImport,toastTimer,returnFocus
 const board=boardController({getPlan:()=>plan,save,modal,close,toast,showError})
-const sync=await syncController({modal,close,toast,openData:dataPanel,conflicts:conflictPanel,getStore:()=>store,
+const sync=await syncController({modal,close,toast,openData:dataPanel,getStore:()=>store,
+  notify(snapshot,changed=false){
+    if(snapshot){
+      state=snapshot
+      plan=state.plan
+    }
+    if(changed)render(true)
+    else chrome()
+    const panel=dialog.open&&dialog.querySelector('.sync')
+    if(panel&&!dialog.dataset.busy)panel.outerHTML=sync.panel(state)
+  },
   async replaceStore(next){
     if(!next){
       store=await openStore({scope:'fieldbook',source})
@@ -75,17 +85,18 @@ dialog.addEventListener('click',ev=>{
 function chrome() {
   const title=plan?.project.plannerTitle||'Ranch Fieldbook'
   document.title=plan?title+' · '+tabs[tab]:title
-  $('#warnings').innerHTML=state.warnings.map(m=>hint(m,'warn')).join('')+(state.conflict?`<div class="notice warn row wrap-row">Both copies changed. Your local edits are safe. ${btn('conflict','Review changes',null,'secondary')}</div>`:'')
+  const conflict=state.conflict&&!sync.active()
+  $('#warnings').innerHTML=state.warnings.map(m=>hint(m,'warn')).join('')+sync.notice(state)+(conflict?`<div class="notice warn row wrap-row">Both copies changed. Your local edits are safe. ${btn('conflict','Review changes',null,'secondary')}</div>`:'')
   if(!plan&&!source){
     $('#masthead').innerHTML=''
     return
   }
-  const storageIcon=!state.persisted||state.conflict?'alert':sync.connected()&&!state.dirty?'save':'device'
-  const saved=!state.persisted?'Unsaved':state.conflict?'Conflict':sync.status(state)||(state.dirty?'Local draft':source?.includes('example')?'Example plan':'Saved locally')
+  const saved=!state.persisted?'Unsaved':conflict?'Conflict':sync.status(state)||(state.dirty?'Local draft':source?.includes('example')?'Example plan':'Saved locally')
+  const storageIcon=!state.persisted||conflict?'alert':saved==='Synced'?'save':saved==='Saving…'||saved==='Checking…'?'refresh':'device'
   $('#masthead').innerHTML=`<a class="brand" href="#session">${art('book',43)}<span>${e(title)}</span></a>
     <nav aria-label="Fieldbook">${Object.entries(tabs).map(([id,name])=>`<a href="#${id}" ${id===tab?'aria-current="page"':''}>${icon(id,20)}<span>${id==='world'?'<span class="desktop-only">Ranch &amp; </span>World':name}</span></a>`).join('')}</nav>
     <div class="utilities">
-      <button data-act="data" class="save-state ${state.dirty?'dirty':''}" aria-label="${saved}. Manage data" title="Manage data">${icon(storageIcon,20)}<span>${saved}</span></button>
+      <button data-act="data" class="save-state ${sync.active()?'linked':''} ${state.dirty?'dirty':''}" aria-label="${saved}. Manage data" title="${saved} · Manage data">${icon(storageIcon,20)}<span>${saved}</span></button>
       ${only('settings','Fieldbook settings','settings')}
     </div>`
 }
@@ -135,7 +146,10 @@ async function save(draft) {
   $('#page').setAttribute('aria-busy','true')
   try{
     const snapshot=await next
-    if(activeStore===store)update(snapshot)
+    if(activeStore===store){
+      update(snapshot)
+      sync.edited()
+    }
   }finally{$('#page').removeAttribute('aria-busy')}
 }
 function go(dest,values={},push=true) {
@@ -287,11 +301,12 @@ async function actions(action,id,el) {
     case 'copy-json':return clipboard(planJSON(plan),'JSON')
     case 'select':$('#copy').focus();return $('#copy').select()
     case 'download':return downloadPlan(plan)
+    case 'recovery':return downloadPlan(store.recovery)
     case 'incoming':return downloadPlan(state.conflict)
     case 'import':return $('#upload').click()
     case 'import-now':{
-      update(await store.save(pendingImport),false)
-      pendingImport=null;go('session');return toast('Imported into this browser')
+      await save(pendingImport)
+      pendingImport=null;go('session');return toast(sync.active()?'Imported into the linked draft':'Imported into this browser')
     }
     case 'refresh':{
       el.disabled=true
@@ -344,7 +359,7 @@ document.addEventListener('change',async({target:el})=>{
       el.value=''
       pendingImport=parsePlan(await file.text())
       modal('Import roadmap?',`<p>${e(pendingImport.project.plannerTitle)} · ${tasks(pendingImport).length} tasks.</p>
-        <p>Importing replaces this browser’s current draft. Export it first if you want a backup.</p>
+        <p>${sync.active()?'Importing replaces the linked draft and syncs the imported plan to Sheets.':'Importing replaces this browser’s current draft.'} Export it first if you want a backup.</p>
         <div class="actions">${btn('import-now','Import plan','upload','primary') }${plan?btn('download','Export current','download','secondary'):''}</div>`)
     }
     if(el.dataset.step!=null){
@@ -399,9 +414,7 @@ async function boot() {
   }
   update(loaded)
 }
-window.addEventListener('online',()=>{if(plan)chrome()})
-document.addEventListener('visibilitychange',()=>{if(plan&&sync.active()&&!document.hidden)chrome()})
-boot().catch(showError)
+boot().then(sync.start).catch(showError)
 
 if('serviceWorker' in navigator){
   navigator.serviceWorker.register('./sw.js').catch(()=>{

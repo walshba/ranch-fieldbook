@@ -494,9 +494,22 @@ fieldset{border:1px solid var(--edge);border-radius:8px;min-width:0;margin:0}
 
 .sync{border-top:1px solid var(--edge);margin-top:20px}
 .sync .text{min-height:36px}
+.sync-hint{background:var(--paper);border:1px solid var(--edge);color:var(--ink)}
+.sync-hint span{flex:1 1 165px;overflow-wrap:anywhere}
+.sync-hint button{padding:8px 12px;min-height:44px}
+@media(prefers-reduced-motion:no-preference){
+  .save-state[aria-label^="Saving"] svg,.save-state[aria-label^="Checking"] svg{animation:sync-turn 1.5s linear infinite}
+  @keyframes sync-turn{to{transform:rotate(360deg)}}
+}
 .save-state.dirty{position:relative}
 .save-state.dirty:before{content:"";position:absolute;top:5px;left:14px;border-radius:50%;width:8px;height:8px;border:1px solid var(--ink);background:var(--gold)}
 @media(max-width:1080px){.save-state.dirty:before{left:25px}}
+@media(max-width:760px){
+  .save-state.linked{width:68px;flex-direction:column;gap:2px}
+  .save-state.linked svg{width:19px;height:19px}
+  .save-state.linked span{display:block;font-size:11px;line-height:14px}
+  .save-state.linked.dirty:before{left:38px;top:3px}
+}
 
 /* On a new device, open a private plan before showing navigation. */
 header:has(#masthead:empty){display:none}
