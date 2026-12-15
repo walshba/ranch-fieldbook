@@ -1,9 +1,9 @@
 import {syncController} from './sync.js'
 import {openStore, copyText, parsePlan, planJSON, downloadPlan} from './storage.js'
-import {tasks,ready,hours,milestoneFor} from './engine.js'
-import {current,taskBy,advance,steps,summary} from './guide.js'
+import {tasks,milestoneFor} from './engine.js'
+import {current,taskBy,advance,steps,summary,followSession,goalProgress,planSession} from './guide.js'
 import {e,art,icon,btn,only,h,paper,hint} from './ui.js'
-import {sessionPage,roadmapPage,groups,taskBody} from './views.js'
+import {sessionPage,roadmapPage,groups,taskBody,goalPreview} from './views.js'
 import {worldPage,rosterBody} from './atlas.js'
 import {forecastPage} from './forecast.js'
 import {analyticsPage} from './analytics.js'
@@ -50,7 +50,42 @@ const sync=await syncController({modal,close,toast,openData:dataPanel,getStore:(
   }
 })
 const sessionKey='ranch-fieldbook:duration:'+location.pathname
-try{duration=Number(localStorage.getItem(sessionKey))||2}catch{}
+try{
+  const saved=Number(localStorage.getItem(sessionKey))
+  if(Number.isFinite(saved)&&saved>=.01)duration=saved
+}catch{}
+
+// Available time is personal to this device. Setting goals must not cause
+// an upload or overwrite a newer roadmap from another device.
+const goalDrafts=new Map()
+const goalKey=()=>sessionKey+':goals:'+store.scope
+function workSession(){
+  const key=goalKey()
+  if(!goalDrafts.has(key)){
+    let saved=null
+    try{saved=JSON.parse(localStorage.getItem(key))}catch{}
+    goalDrafts.set(key,saved)
+  }
+  return goalDrafts.get(key)
+}
+function saveGoals(session){
+  const key=goalKey()
+  goalDrafts.set(key,session)
+  try{
+    if(session)localStorage.setItem(key,JSON.stringify(session))
+    else localStorage.removeItem(key)
+  }catch{toast('Session goals are only available in this tab.')}
+}
+function setGoals(budget){
+  if(!Number.isFinite(budget)||budget<.01)return
+  duration=budget
+  try{localStorage.setItem(sessionKey,String(duration))}catch{}
+  const session=planSession(plan,budget)
+  close()
+  saveGoals(session.goals.length?session:null)
+  render(true)
+  $('.goal-panel')?.scrollIntoView({block:'nearest'})
+}
 
 function toast(message) {
   clearTimeout(toastTimer)
@@ -134,7 +169,7 @@ function render(keep=false) {
   const focusEl=document.activeElement
   chrome()
   $('#page').innerHTML=!plan?openFieldbook():
-    ({session:()=>sessionPage(plan,duration),roadmap:()=>roadmapPage(plan,filters),world:()=>worldPage(plan),
+    ({session:()=>sessionPage(plan,duration,workSession()),roadmap:()=>roadmapPage(plan,filters),world:()=>worldPage(plan),
       forecast:()=>forecastPage(plan),analytics:()=>analyticsPage(plan,report),board:board.page})[tab]()
   if(tab==='board'&&plan)board.mount()
   for(const d of document.querySelectorAll('details[data-group]'))if(opened.has(d.dataset.group))d.open=opened.get(d.dataset.group)
@@ -227,21 +262,25 @@ function conflictPanel() {
       ${btn('replace','Load updated source','refresh','secondary')}
     </div>`)
 }
-function inspect(t) {
+function inspect(t,previewTime) {
   if(!t)return toast('This task is unavailable in the current plan.')
-  modal(milestoneFor(plan,t.id).title,taskBody(plan,t),'inspect')
+  const back=previewTime?btn('back-goals','Back to session goals','undo','text',previewTime):''
+  modal(milestoneFor(plan,t.id).title,back+taskBody(plan,t),'inspect')
 }
-function sessionLength(value=duration){
+function sessionLength(previewTime){
+  const active=goalProgress(plan,workSession())
+  const value=previewTime??active?.budget??duration
   modal('Fits my session',form('duration',
     input('Available hours','duration',value,'type="number" step="any" min="0.01" inputmode="decimal" required')+
-    `<div class="row presets">${[.5,1,2,4].map(j=>btn('preset',h(j),null,'secondary',j)).join('')}</div><div id="fits"></div>`,
-    'Use this time'))
+    `<div class="row presets">${[.5,1,2,4].map(j=>btn('preset',h(j),null,'secondary',j)).join('')}</div>
+      <div id="fits" aria-live="polite"></div>
+      ${active?'<small>This replaces your session goals. Task progress stays saved.</small>':''}`,
+    active?'Replace goals':'Use this time'))
   matching(value)
 }
 function matching(value){
-  const fits=ready(plan).filter(v=>hours(v)<=value)
-  $('#fits').innerHTML=fits.length?`<b>${fits.length} ready to finish</b>${fits.map(t=>btn('inspect',t.title+' · '+h(hours(t)),'right','link-row',t.id)).join('')}`:
-    hint('No ready task fits this time. The current task stays in view.')
+  for(const button of dialog.querySelectorAll('.presets button'))button.setAttribute('aria-pressed',String(Number(button.dataset.id)===value))
+  $('#fits').innerHTML=goalPreview(plan,value)
 }
 function complete(t) {
   modal(t.status==='done'?'Completion log':'Finish task',finishForm(plan,t))
@@ -282,8 +321,11 @@ async function actions(action,id,el) {
       return $('.unit-pick [aria-pressed=true]').focus({preventScroll:true})
     case 'target-date':return modal('Set release target',releaseForm(plan))
     case 'duration':return sessionLength()
+    case 'back-goals':return sessionLength(Number(id))
+    case 'set-goals':return setGoals(duration)
+    case 'end-session':saveGoals(null);render(true);return toast('Session ended. Task progress saved.')
     case 'preset':$('input[name=duration]').value=id;return matching(Number(id))
-    case 'inspect':return inspect(task)
+    case 'inspect':return inspect(task,el.closest('#fits')?$('input[name=duration]').value:el.closest('dialog')?.querySelector('[data-act=back-goals]')?.dataset.id)
     case 'edit':return modal('Edit task',editTask(plan,id),'edit')
     case 'new':return modal('Add task',editTask(plan,'',id||filters.group),'new')
     case 'add-species':return modal('Schedule species',editTask(plan,'',id,id),'species')
@@ -318,6 +360,7 @@ async function actions(action,id,el) {
     case 'import':return $('#upload').click()
     case 'import-now':{
       await save(pendingImport)
+      saveGoals(null)
       pendingImport=null;go('session');return toast(sync.active()?'Imported into the linked draft':'Imported into this browser')
     }
     case 'refresh':{
@@ -383,7 +426,7 @@ document.addEventListener('change',async({target:el})=>{
       await save(draft)
       if(dialog.open){
         const scroll=dialog.scrollTop
-        inspect(t)
+        inspect(t,dialog.querySelector('[data-act=back-goals]')?.dataset.id)
         dialog.scrollTop=scroll
         dialog.querySelector('input[data-step="'+el.dataset.step+'"]').focus({preventScroll:true})
       }
@@ -399,14 +442,11 @@ document.addEventListener('submit',async ev=>{
   try {
     if(type==='link')return sync.perform(type,data).catch(showError)
     if(type==='board')return await board.submit(target.dataset.id,data)
-    if(type==='duration'){
-      duration=Number(data.get('duration'))
-      try{localStorage.setItem(sessionKey,String(duration))}catch{}
-      close();render(true);return
-    }
+    if(type==='duration')return setGoals(Number(data.get('duration')))
     const draft=structuredClone(plan)
     if(type==='target-date')setReleaseDate(draft.schedule,data.get('targetDate'))
     const changed=applyForm(draft,type,target.dataset.id,data)
+    if(type==='finish'||type==='task')followSession(plan,draft,workSession())
     await save(draft)
     close()
     if(type==='finish')return toast(changed.actualHours==null?'Completion saved':durationText(changed.actualHours)+' logged · '+difference(changed.actualHours,baseline(plan,changed)))

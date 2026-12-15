@@ -1,4 +1,4 @@
-import { tasks, milestoneFor, suggest, hours, forecast } from './engine.js'
+import { tasks, milestoneFor, suggest, hours, forecast, sessionGoals } from './engine.js'
 
 export const statuses = {todo:'To do', in_progress:'In progress', verify:'To verify', blocked:'Blocked', done:'Done'}
 export const focus = plan => plan.project.focus || 'Milestone 4 · Ranch Plots'
@@ -29,6 +29,46 @@ export const current = plan => {
 export function advance(plan) {
   const t=current(plan)
   plan.project.nextTaskId=t?.id ?? null
+}
+
+// Keep the agreed list and its original time budget. The roadmap remains
+// the only source of task titles, completion, and outstanding prerequisites.
+export function planSession(plan,budget){
+  return {budget,goals:sessionGoals(plan,budget).map(t=>({id:t.id,estimate:hours(t)}))}
+}
+export function goalProgress(plan,session){
+  if(!Number.isFinite(session?.budget)||session.budget<=0||!Array.isArray(session.goals))return null
+  const byId=new Map(tasks(plan).map(t=>[t.id,t]))
+  const excluded=new Set(plan.schedule.includeStretch?[]:plan.milestones.filter(m=>m.scope==='stretch').flatMap(m=>m.tasks))
+  const positions=new Map(),rows=[]
+  let planned=0,remaining=0,completed=0
+  for(const goal of session.goals){
+    const task=byId.get(goal?.id)
+    if(!task||task.archived||excluded.has(task)||positions.has(task.id)||
+      !Number.isFinite(goal.estimate)||goal.estimate<0)continue
+    const done=task.status==='done'
+    const pending=done?[]:task.dependsOn.filter(id=>byId.get(id)?.status!=='done')
+    const after=pending.map(id=>positions.get(id)).sort((a,b)=>a-b)
+    const changed=after.includes(undefined)||task.status==='blocked'
+    positions.set(task.id,rows.length+1)
+    planned+=goal.estimate
+    remaining+=hours(task)
+    if(done)completed++
+    rows.push({task,estimate:goal.estimate,done,after,changed})
+  }
+  return rows.length?{rows,budget:session.budget,planned:+planned.toPrecision(15),remaining:+remaining.toPrecision(15),completed}:null
+}
+
+// Changing focus is a real roadmap edit only when finishing the current
+// goal. Keep manual pins and out-of-order completions under the user's control.
+export function followSession(before,plan,session){
+  if(!session)return
+  const id=current(before)?.id
+  if(!id||taskBy(plan,id)?.status!=='done')return
+  const progress=goalProgress(plan,session)
+  if(!progress?.rows.some(row=>row.task.id===id))return
+  const next=progress.rows.find(row=>!row.done&&!row.changed&&!row.after.length)
+  if(next)plan.project.nextTaskId=next.task.id
 }
 export function uniqueId(label,items) {
   const key=label.trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'') || 'task'

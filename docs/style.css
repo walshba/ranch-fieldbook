@@ -178,6 +178,45 @@ code{padding:4px 7px;font:14px/1.45 'Cascadia Mono',monospace;background:var(--p
 .up-next{padding-bottom:12px}
 .up-next strong{color:var(--soft)}
 
+/* A session follows one route through the roadmap. */
+.presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.presets button{padding:8px 4px;transition:transform .15s}
+.presets [aria-pressed=true]{color:var(--page);background:var(--pine);border-color:var(--pine)}
+#fits{min-width:0}
+#fits .notice{margin:0}
+.goal-panel{border-top:1px solid var(--page);padding:12px var(--pad) 10px}
+.goal-panel:first-child{border-top:0;border-bottom:1px solid var(--page)}
+.goal-panel .panel-title{font-size:29px;gap:9px}
+.goal-panel .text{font-size:14px;flex-shrink:0}
+.goal-summary{display:flex;gap:4px 14px;flex-wrap:wrap;align-items:baseline;justify-content:space-between;
+  padding-bottom:8px;font-size:14px;color:var(--soft);font-variant-numeric:tabular-nums}
+.goal-summary b{color:var(--pine);font-weight:750}
+#fits .goal-summary b{font-size:17px}
+.goal-list{padding:0;margin:0;list-style:none}
+.goal-list li{margin:0;position:relative}
+.goal-list li+li{border-top:1px solid var(--page)}
+.goal-list li:not(:last-child)::before{content:"";position:absolute;top:50%;left:13px;height:100%;border-left:2px dotted var(--stroke);pointer-events:none}
+.goal-row{display:grid;grid-template-columns:28px minmax(0,1fr) auto 15px;text-align:left;gap:11px;
+  min-height:60px;width:100%;padding:12px 0;line-height:1.35}
+.goal-number{background:var(--pine);color:var(--page);width:28px;height:28px;display:grid;place-items:center;
+  font:400 24px/1 Field,monospace;clip-path:polygon(4px 0,calc(100% - 4px) 0,calc(100% - 4px) 3px,100% 3px,100% calc(100% - 3px),calc(100% - 4px) calc(100% - 3px),calc(100% - 4px) 100%,4px 100%,4px calc(100% - 3px),0 calc(100% - 3px),0 3px,4px 3px)}
+.goal-row.later .goal-number{background:var(--amber)}
+.goal-row.finished .goal-number{background:var(--fern)}
+.goal-name small{color:var(--pine);margin-top:3px;font-size:13px;font-weight:650}
+.goal-row.later small{color:var(--amber)}
+.goal-row.finished small{color:var(--fern)}
+.goal-row.finished .goal-name>span{color:var(--soft);text-decoration:line-through}
+.goal-time{font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.goal-row>svg,.goal-alternatives summary{color:var(--muted)}
+.goal-alternatives{border-top:1px solid var(--page);font-size:14px}
+@media(hover:hover){.goal-row:hover .goal-name>span{color:var(--pine)}}
+@media(max-width:520px){
+  .goal-row{gap:8px;font-size:14px}
+  .goal-time,.goal-panel .text,.goal-summary{font-size:13px}
+  .goal-panel .panel-title{font-size:26px;gap:6px}
+  .goal-panel .panel-title img{width:22px}
+}
+
 /* Illustrated route diagram */
 .map-card{overflow:hidden}
 .route{position:relative;container-type:inline-size;aspect-ratio:2/1;width:100%;margin:16px auto 6px}

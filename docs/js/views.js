@@ -1,5 +1,5 @@
 import {tasks,ready,blockers,hours,milestoneFor} from './engine.js'
-import {active,amount,buildStatus,committed,count,current,focus,outcome,projectProgress,regionTasks,statuses,steps,taskBy} from './guide.js'
+import {active,amount,buildStatus,committed,count,current,focus,goalProgress,outcome,planSession,projectProgress,regionTasks,statuses,steps,taskBy} from './guide.js'
 import {mapCard,garden,pen} from './atlas.js'
 import {dayName,baseline,durationText,difference} from './log.js'
 import {preview} from './forecast.js'
@@ -67,13 +67,13 @@ export function details(plan,t,open=false) {
     }).join('')}`:''}
     <small>Task ID · ${e(t.id)}</small></details>`
 }
-export function taskBody(plan,t,session=false,duration=2) {
+export function taskBody(plan,t,session=false,duration=2,goals='') {
   const blocked=blockers(plan,t)
   const possible=ready(plan)
   const alt=possible.find(v=>v.id!==t.id&&hours(v)<=duration)
   const tooLong=hours(t)>duration
   const fitting=tooLong&&t.id==='clear-facility'?'The starter garden works. Check installation first.':tooLong?'This task may take multiple sessions.':''
-  const alternative=session && (tooLong||!possible.includes(t)) && alt
+  const alternative=session && !goals && (tooLong||!possible.includes(t)) && alt
   const eligible=possible.includes(t)
   const action=t.archived?'Restore task':t.status==='done'?'Reopen':t.status==='verify'?'Mark complete':t.status==='in_progress'?'Mark to verify':'Start task'
   const open=!t.archived&&t.status!=='done'
@@ -97,8 +97,9 @@ export function taskBody(plan,t,session=false,duration=2) {
       ${canPin?btn('pin','Make current','session','secondary',t.id):''}
       ${open&&t.status!=='verify'?btn('finish','Mark complete','check',session?'secondary':'text',t.id):''}
     </div>
-    ${session&&tooLong&&!alternative?`<div class="fit-note">${icon(t.id==='clear-facility'?'done':'clock',16)}<span>${e(fitting)}</span></div>`:''}
+    ${session&&tooLong&&!alternative&&!goals?`<div class="fit-note">${icon(t.id==='clear-facility'?'done':'clock',16)}<span>${e(fitting)}</span></div>`:''}
     </div>
+    ${goals}
     ${checklist(t)}
     ${details(plan,t,!session)}`
 }
@@ -106,21 +107,63 @@ export function verification(plan) {
   const verify=committed(plan).filter(t=>t.status==='verify')
   return verify.length?paper(`${cardHead('checklist','To verify · '+verify.length,'verify')}${verify.map(t=>goTask(t)).join('')}`,'compact'):''
 }
-export function sessionPage(plan,duration) {
+function goalRows(progress){
+  return `<ol class="goal-list">${progress.rows.map(({task,estimate,done,after,changed},i)=>{
+    const state=done?'Done':task.status==='blocked'?'Marked as blocked':changed?'Check prerequisites':
+      after.length?(after.length===1?'After goal ':'After goals ')+after.join(' + '):
+      task.status==='in_progress'?'In progress':task.status==='verify'?'To verify':'Ready now'
+    return `<li><button type="button" data-act="inspect" data-id="${e(task.id)}" class="goal-row ${done?'finished':changed||after.length?'later':'available'}">
+      <span class="goal-number">${done?icon('check',17):i+1}</span>
+      <span class="goal-name"><span>${e(task.title)}</span><small>${state}</small></span>
+      <span class="goal-time">${durationText(done?estimate:hours(task))}</span>${icon('right',15)}
+    </button></li>`
+  }).join('')}</ol>`
+}
+export function goalPreview(plan,budget){
+  if(!Number.isFinite(budget)||budget<.01)return hint('Enter the time you have available in hours.')
+  const progress=goalProgress(plan,planSession(plan,budget))
+  if(!progress)return hint('No ready task fits this time. The current task stays in view.')
+  const {rows,planned}=progress
+  const alternatives=ready(plan).filter(t=>hours(t)<=budget&&!rows.some(row=>row.task===t))
+  return `<div class="goal-summary"><b>${rows.length} ${rows.length===1?'goal':'goals'}</b>
+      <span>${durationText(planned)} of ${durationText(budget)} planned</span></div>
+    ${goalRows(progress)}
+    ${alternatives.length?`<details class="goal-alternatives"><summary>Other ready tasks (${alternatives.length}) ${icon('down',16)}</summary>
+      ${alternatives.map(t=>goTask(t,durationText(hours(t)))).join('')}</details>`:''}`
+}
+function goalsPanel(progress,tracking){
+  const {rows,completed,planned,remaining}=progress
+  const finished=completed===rows.length
+  const title=finished?'Goals complete':tracking?'Session goals':'Suggested goals'
+  const summary=tracking?`${completed} of ${rows.length} done`:`${rows.length} goals`
+  const action=tracking?btn('end-session',finished?'Finish session':'End session',null,'text'):
+    btn('set-goals','Set goals',null,'text')
+  return `<section class="goal-panel" aria-label="${title}">
+    <div class="row">${label(finished?'core':'book',title)}${action}</div>
+    <div class="goal-summary"><b>${summary}</b><span>${durationText(planned)} planned${tracking&&!finished&&(completed||remaining!==planned)?' · '+durationText(remaining)+' left':''}</span></div>
+    ${goalRows(progress)}
+  </section>`
+}
+export function sessionPage(plan,duration,session=null) {
   const t=current(plan)
   const selected=committed(plan)
-  const after=t?selected.filter(item=>['todo','in_progress'].includes(item.status)&&item.dependsOn.includes(t.id)&&blockers(plan,item).length===1):[] 
-  const fits=ready(plan).filter(v=>hours(v)<=duration)
+  const activeGoals=goalProgress(plan,session)
+  const suggested=activeGoals?null:goalProgress(plan,planSession(plan,duration))
+  const goals=activeGoals||(suggested?.rows.length>1?suggested:null)
+  const after=t?selected.filter(item=>['todo','in_progress'].includes(item.status)&&item.dependsOn.includes(t.id)&&blockers(plan,item).length===1&&!goals?.rows.some(row=>row.task===item)):[]
+  const panel=goals?goalsPanel(goals,!!activeGoals):''
+  const inSession=activeGoals?.rows.some(row=>row.task===t)
+  const separate=activeGoals&&!inSession
+  const budget=activeGoals?.budget??duration
   return `${banner(plan)}
   <div class="page-grid session">
     <div class="stack">
-      ${paper(`<div class="row session-top">
-        <div class="kicker">${art('flag',25)}Next session</div>
-        <button type="button" class="session-length" data-act="duration" aria-label="Fits my session, ${h(duration)} available">${icon('clock',16)} ${h(duration)}<span>available</span>${icon('down',15)}</button>
+      ${paper(`${separate?panel:''}<div class="row session-top">
+        <div class="kicker">${art('flag',25)}${inSession?'This session':separate?'Current task':'Next session'}</div>
+        <button type="button" class="session-length" data-act="duration" aria-label="Fits my session, ${h(budget)} available">${icon('clock',16)} ${h(budget)}<span>${activeGoals?'total':'available'}</span>${icon('down',15)}</button>
       </div>
-      ${t?taskBody(plan,t,true,duration):`<h2>All caught up</h2><p>Check the roadmap for archived work and optional goals.</p>${btn('nav','Open roadmap','roadmap','primary','roadmap')}`}
+      ${t?taskBody(plan,t,true,budget,separate?'':panel):`<div class="task-intro"><h2>All caught up</h2><p>Check the roadmap for archived work and optional goals.</p>${btn('nav','Open roadmap','roadmap','primary','roadmap')}</div>`}
       ${after.length?`<div class="up-next"><strong>Suggested next</strong>${after.map(item=>goTask(item,h(hours(item))+' · '+item.area)).join('')}</div>`:''}`,'session-card')}
-      ${fits.length>1&&hours(t)<=duration?paper(`${label('book','Fits my session') }${fits.filter(v=>v.id!==t.id).map(v=>goTask(v,h(hours(v)))).join('')}`,'compact'):''}
     </div>
     <aside class="stack">
       ${mapCard(plan)}

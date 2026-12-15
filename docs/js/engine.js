@@ -18,13 +18,49 @@ export function blockers(plan, task) {
   return task.dependsOn.map(id => byId.get(id)).filter(item => item && item.status !== 'done')
 }
 
-export function ready(plan) {
-  const done = new Set(tasks(plan).filter(task => task.status === 'done').map(task => task.id))
+function candidates(plan) {
   return plan.milestones
     .filter(group => group.scope !== 'stretch' || plan.schedule.includeStretch)
     .flatMap(group => group.tasks)
-    .filter(task => !task.archived && ['todo', 'in_progress'].includes(task.status)
-      && task.dependsOn.every(id => done.has(id)))
+    .filter(task => !task.archived && ['todo', 'in_progress'].includes(task.status))
+}
+
+const finishedIds = plan => new Set(tasks(plan).filter(t => t.status === 'done').map(t => t.id))
+
+export function ready(plan) {
+  const done = finishedIds(plan)
+  return candidates(plan).filter(task => task.dependsOn.every(id => done.has(id)))
+}
+
+// Simulate each finish only for the next suggestion. Never write to the
+// roadmap, even for zero-hour goals. A manually blocked task stays on hold.
+export function sessionGoals(plan, available) {
+  if (!Number.isFinite(available) || available <= 0) return []
+  const done = finishedIds(plan)
+  const included = new Set()
+  const goals = []
+  let used = 0
+  const choices = candidates(plan).filter(t => hours(t) <= available)
+  while (goals.length < choices.length) {
+    let next, priority = -1
+    for (const t of choices) {
+      if (included.has(t.id) || clean(used + hours(t)) > available) continue
+      if (!t.dependsOn.every(id => done.has(id) || included.has(id))) continue
+      // Follow the current task, then the work this session unlocks.
+      // Keep roadmap order for ties, including independent branches.
+      const rank = t.id === plan.project.nextTaskId ? 2 : t.dependsOn.some(id => included.has(id)) ? 1 : 0
+      if (rank > priority) {
+        next = t
+        priority = rank
+        if (rank === 2) break
+      }
+    }
+    if (!next) break
+    goals.push(next)
+    included.add(next.id)
+    used = clean(used + hours(next))
+  }
+  return goals
 }
 
 export function suggest(plan) {
