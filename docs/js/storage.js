@@ -255,6 +255,9 @@ export function createStore(options = {}) {
 
   return {
     get state() { return snapshot() },
+    // Embedded browsers can block storage. A stale tab or damaged draft
+    // must still stop a write, even when using the private Google link.
+    get memoryOnly() { return !damaged && !persisted && storageWarning===unavailable },
     get hasRecovery() { return !!recovery },
     get recovery() { return structuredClone(recovery) },
     get remoteUpdates() { return remoteUpdates },

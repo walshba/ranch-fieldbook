@@ -1,17 +1,19 @@
 import {btn, hint, e, h} from './ui.js'
 import {input, form} from './forms.js'
 import {tasks, forecast} from './engine.js'
-import {createSheets, prepareGoogle, readConnection, remember, settings, sheetStore} from './sheets.js'
+import {createSheets, privateSheets, prepareGoogle, readConnection, remember, settings, sheetStore} from './sheets.js'
 
 const saveDelay=1500
 const retries=[10000,30000,90000]
 
 // Work only in the linked sheet's private draft. The first write into an
 // empty workbook still needs the owner's confirmation.
-export async function syncController({modal,close,toast,replaceStore,getStore,openData,notify}){
-  let saved=readConnection(),client=null,revision='',blank=false,prepared=null
-  const cached=saved?.active?await sheetStore(saved):null
-  let active=!!cached?.state.plan
+export async function syncController({modal,close,toast,replaceStore,getStore,openData,notify,privateBook}){
+  let saved=privateBook?null:readConnection(),client=privateBook?privateSheets():null
+  let revision='',blank=false,prepared=null
+  const cached=privateBook?getStore():saved?.active?await sheetStore(saved):null
+  let active=!!privateBook||!!cached?.state.plan
+  const writable=(store,state)=>state.persisted||!!privateBook&&store.memoryOnly
   let busy=false, phase='', failed='', tried=false, retry=0, lastRead=0
   let timer,expiryTimer,needRead=false,delayed=false,editDue=0
   const dialog=document.querySelector('dialog')
@@ -56,13 +58,13 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
       'Changes sync automatically, including board photos. If devices disagree, the latest edit wins for the whole plan.'
     const recovery=active&&getStore().hasRecovery
     return `<div class="sync">
-      <h3>Google Sheets${active?' · '+e(status(state)):''}</h3><p class="quiet">${e(details)}</p>
+      <h3>${privateBook?'Private Google Sheet':'Google Sheets'}${active?' · '+e(status(state)):''}</h3><p class="quiet">${e(details)}</p>
       <div class="stack small-gap">
       ${busy?'':[
         connected()&&blank?btn('sheet-review','Initialize sheet','save','primary'):'',
         btn(connected()?'sheet-now':active?'sheet-reconnect':'sheet-options',label,active?'refresh':'save','secondary'),
         active&&!connected()?btn('sheet-options','Edit IDs',null,'text'):'',
-        active?btn('sheet-local','Return to local plan',null,'text'):''
+        active&&!privateBook?btn('sheet-local','Return to local plan',null,'text'):''
       ].join('')}
       ${recovery?`<small>Another copy was replaced during sync. The last replaced plan is available on this device.</small>
         ${btn('recovery','Export previous copy','download','secondary')}`:''}
@@ -112,7 +114,7 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     const store=getStore()
     const reading=needRead||!revision||!connected()||!!failed
     const start=store.state
-    if(!reading&&(!start.dirty||!start.persisted||blank))return
+    if(!reading&&(!start.dirty||!writable(store,start)||blank))return
     if(reading&&!interactive&&editing()){delayed=true;return}
     if(!connected()&&tried&&!interactive)return
     clearTimeout(timer)
@@ -146,7 +148,7 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
       const snapshot=await settle(store,result,accepted)
       notify(snapshot,previous!==store.remoteUpdates)
       if(resolutions!==store.resolutions)toast('Latest edit kept. Previous copy available in Plan & backups.')
-      if(snapshot.dirty&&!blank&&snapshot.persisted)nextDelay=Math.max(250,editDue-Date.now())
+      if(snapshot.dirty&&!blank&&writable(store,snapshot))nextDelay=Math.max(250,editDue-Date.now())
     }catch(error){
       needRead=true
       if(connected()){
@@ -219,7 +221,7 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     toast(result.conflict?'Sheet already populated. Loaded the existing plan.':'Synced with Google Sheets')
   }
   async function perform(action,data) {
-    if(busy)return
+    if(busy||(privateBook&&action!=='sheet-now'))return
     if(action==='sheet-reconnect'||action==='sheet-now'){
       if(!online())return toast('Offline. Your draft will sync when you reconnect.')
       if(action==='sheet-reconnect'&&!globalThis.google?.accounts?.oauth2){
@@ -276,7 +278,7 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     }
   }
   function start(){
-    window.addEventListener('pagehide',event=>{
+    if(!privateBook)window.addEventListener('pagehide',event=>{
       if(!event.persisted&&connected())client.leaving()
     })
     dialog.addEventListener('close',afterEditing)

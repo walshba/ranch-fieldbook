@@ -18,15 +18,18 @@ const tabs={session:'Session',roadmap:'Roadmap',world:'Ranch & world',forecast:'
 const report={period:'all',sort:'count',group:'workflow',unit:'day'}
 const pageName=()=>Object.hasOwn(tabs,location.hash.slice(1))?location.hash.slice(1):'session'
 const initialFilters=()=>({query:'',area:'',status:'',region:'',group:''})
-const isLocal=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+// Only the Apps Script HTML entry point supplies this draft namespace.
+// Never select a connection from user-provided query or hash values.
+const privateBook=$('#main').dataset.privateBook
+const isLocal=!privateBook&&['localhost','127.0.0.1','[::1]'].includes(location.hostname)
 // Public sites open a device draft or ask the owner to connect. Roadmap
 // files are only fetched on the loopback preview.
 let source=isLocal?'./plan.json':null
-let store=await openStore({scope:'fieldbook',source})
+let store=await openStore({scope:privateBook?'private:'+privateBook:'fieldbook',source,sheet:!!privateBook})
 let state=store.state,plan=state.plan,tab=pageName(),duration=2,filters=initialFilters()
 let pendingImport,toastTimer,returnFocus
 const board=boardController({getPlan:()=>plan,save,modal,close,toast,showError})
-const sync=await syncController({modal,close,toast,openData:dataPanel,getStore:()=>store,
+const sync=await syncController({modal,close,toast,openData:dataPanel,getStore:()=>store,privateBook,
   notify(snapshot,changed=false){
     if(snapshot){
       state=snapshot
@@ -91,7 +94,7 @@ function chrome() {
     $('#masthead').innerHTML=''
     return
   }
-  const saved=!state.persisted?'Unsaved':conflict?'Conflict':sync.status(state)||(state.dirty?'Local draft':source?.includes('example')?'Example plan':'Saved locally')
+  const saved=!state.persisted&&!(privateBook&&store.memoryOnly)?'Unsaved':conflict?'Conflict':sync.status(state)||(state.dirty?'Local draft':source?.includes('example')?'Example plan':'Saved locally')
   const storageIcon=!state.persisted||conflict?'alert':saved==='Synced'?'save':saved==='Saving…'||saved==='Checking…'?'refresh':'device'
   $('#masthead').innerHTML=`<a class="brand" href="#session">${art('book',43)}<span>${e(title)}</span></a>
     <nav aria-label="Fieldbook">${Object.entries(tabs).map(([id,name])=>`<a href="#${id}" ${id===tab?'aria-current="page"':''}>${icon(id,20)}<span>${id==='world'?'<span class="desktop-only">Ranch &amp; </span>World':name}</span></a>`).join('')}</nav>
@@ -101,6 +104,14 @@ function chrome() {
     </div>`
 }
 function openFieldbook() {
+  if(privateBook)return `<section class="welcome milestone">
+    <img class="welcome-art" src="./assets/ranch-phone.svg" alt="">
+    <div class="welcome-body">${art('book',60)}
+      <h1>Ranch Fieldbook</h1>
+      <p role="status">Opening your private sheet…</p>
+      <small>Use the Google account that owns the spreadsheet.</small>
+    </div>
+  </section>`
   if(source)return paper(`<h1>Open your fieldbook</h1><div class="actions">${btn('refresh','Retry','refresh','primary') }${btn('import','Import a backup','upload','secondary')}</div>`)
   return `<section class="welcome milestone">
     <img class="welcome-art" src="./assets/ranch-phone.svg" alt="">
@@ -156,7 +167,7 @@ function go(dest,values={},push=true) {
   close()
   filters={...initialFilters(),...values}
   tab=dest
-  if(push&&location.hash!=='#'+dest)history.pushState(null,'','#'+dest)
+  if(push&&!privateBook&&location.hash!=='#'+dest)history.pushState(null,'','#'+dest)
   render()
   window.scrollTo(0,0)
   $('#main').focus({preventScroll:true})
@@ -173,7 +184,8 @@ async function clipboard(text,description) {
 }
 function dataPanel() {
   const status=sync.active()?'Viewing your linked sheet draft.':state.dirty||!source?'Viewing a local draft.':'Viewing the bundled '+(source.includes('example')?'example.':'roadmap.')
-  modal('Plan & backups',`<p>${status} Drafts save in this browser. Export a backup before clearing site data.</p>
+  const storage=privateBook&&store.memoryOnly?'Keep this page open until Synced. This browser cannot store a local copy.':'Drafts save in this browser. Export a backup before clearing site data.'
+  modal('Plan & backups',`<p>${status} ${storage}</p>
     <div class="stack small-gap">
       ${plan?btn('download','Export plan.json','download',sync.active()?'secondary':'primary')+btn('copy-json','Copy JSON','copy','secondary'):''}
       ${btn('import','Import JSON','upload','secondary')}
@@ -322,6 +334,7 @@ async function actions(action,id,el) {
 
 document.addEventListener('click',ev=>{
   const a=ev.target.closest('a[href^="#"]')
+  if(privateBook&&a?.hash==='#main'){ev.preventDefault();$('#main').focus();return}
   if(a&&Object.hasOwn(tabs,a.hash.slice(1))&&!ev.ctrlKey&&!ev.metaKey&&!ev.shiftKey){
     ev.preventDefault();go(a.hash.slice(1));return
   }
@@ -416,7 +429,7 @@ async function boot() {
 }
 boot().then(sync.start).catch(showError)
 
-if('serviceWorker' in navigator){
+if(!privateBook&&'serviceWorker' in navigator){
   navigator.serviceWorker.register('./sw.js').catch(()=>{
     // Offline reopening is optional. Browser drafts and exports still work.
   })

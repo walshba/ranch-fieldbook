@@ -27,6 +27,47 @@ export function remember(config,active=true) {
 }
 export const sheetStore=cfg=>openStore({source:null,scope:'sheet:'+cfg.deploymentId,sheet:true})
 
+function checkedResult(data){
+  if(typeof data?.revision!=='string'||!data.revision||(!data.plan&&data.plan!==null))
+    throw Error('Unexpected Apps Script response. Check the deployed version.')
+  if(data.plan!==null){
+    const problems=validate(data.plan)
+    if(problems.length)throw Error('Invalid sheet data. '+problems.slice(0,3).join(' '))
+  }
+  return data
+}
+
+// The owner-only HTML Service page has Google's built-in RPC bridge. It
+// never needs the Pages OAuth client or an access token in the browser.
+export function privateSheets(){
+  async function call(plan,revision){
+    const result=await new Promise((resolve,reject)=>{
+      const bridge=globalThis.google?.script?.run
+      if(!bridge)return reject(Error('Open your private /exec link in the browser signed in to Google.'))
+      const timeout=setTimeout(()=>reject(Error('No response from Apps Script. Retry sync or reopen your private link.')),45000)
+      const fail=error=>{clearTimeout(timeout);reject(Error(error?.message||'Apps Script could not sync the plan.'))}
+      try {
+        const runner=bridge.withFailureHandler(fail).withSuccessHandler(data=>{clearTimeout(timeout);resolve(data)})
+        if(!plan)runner.loadFieldbook()
+        else runner.saveFieldbook(plan,revision)
+      }catch(error){fail(error)}
+    })
+    const data=checkedResult(result)
+    if(!data.plan)throw Error('This sheet is empty. Check your original spreadsheet before making changes.')
+    return data
+  }
+  return {
+    connected:()=>true,
+    load:()=>call(),
+    save(plan,revision){
+      const errors=validate(plan)
+      if(errors.length)throw Error(errors[0])
+      if(!revision)throw Error('Read the spreadsheet before saving.')
+      return call(plan,revision)
+    }
+  }
+}
+
 let scriptPromise
 export async function prepareGoogle(){
   if(globalThis.google?.accounts?.oauth2)return
@@ -137,14 +178,7 @@ export function createSheets(config,fetcher=globalThis.fetch) {
     }
     if(response.status===403)throw Error('Google denied access. Check the account, shared Cloud project, API permissions and deployment.')
     if(!response.ok||body.error)throw Error(body.error?.details?.[0]?.errorMessage || body.error?.message || 'Apps Script could not complete the request.')
-    const data=body.response?.result
-    if(typeof data?.revision!=='string'||!data.revision||(!data.plan&&data.plan!==null))
-      throw Error('Unexpected Apps Script response. Check the deployed version.')
-    if(data.plan!==null){
-      const problems=validate(data.plan)
-      if(problems.length)throw Error('Invalid sheet data. '+problems.slice(0,3).join(' '))
-    }
-    return data
+    return checkedResult(body.response?.result)
   }
   async function save(plan,revision) {
     const errors=validate(plan)
