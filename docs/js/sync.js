@@ -1,7 +1,7 @@
 import {btn, hint, e, h} from './ui.js'
 import {input, form} from './forms.js'
 import {tasks, forecast} from './engine.js'
-import {createSheets, privateSheets, prepareGoogle, readConnection, remember, settings, sheetStore} from './sheets.js'
+import {createSheets, forgetSession, privateSheets, prepareGoogle, readConnection, remember, settings, sheetStore} from './sheets.js'
 
 const saveDelay=1500
 const retries=[10000,30000,90000]
@@ -57,9 +57,13 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
       blank?'Review the current plan before the first upload.':
       'Changes sync automatically, including board photos. If devices disagree, the latest edit wins for the whole plan.'
     const recovery=active&&getStore().hasRecovery
+    const session=privateBook||!connected()?'':client.remembered()?
+      'Google access saved on this device until '+new Date(Date.now()+client.expiresIn()).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+'. Returning to the local plan clears it.':
+      'Google access is available in this tab only. This browser could not save the session.'
     return `<div class="sync">
       <h3>${privateBook?'Private Google Sheet':'Google Sheets'}${active?' · '+e(status(state)):''}</h3><p class="quiet">${e(details)}</p>
       <div class="stack small-gap">
+      ${session?`<small>${e(session)}</small>`:''}
       ${busy?'':[
         connected()&&blank?btn('sheet-review','Initialize sheet','save','primary'):'',
         btn(connected()?'sheet-now':active?'sheet-reconnect':'sheet-options',label,active?'refresh':'save','secondary'),
@@ -73,9 +77,13 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
 
   function armExpiry(){
     clearTimeout(expiryTimer)
+    const api=client
     expiryTimer=setTimeout(()=>{
-      if(!connected())notify()
-      else armExpiry()
+      if(api!==client||!active)return
+      if(connected())return armExpiry()
+      api.disconnect()
+      if(online()&&!document.hidden)prepareGoogle().catch(()=>{})
+      notify()
     },client.expiresIn()+100)
   }
   function schedule(ms=0){
@@ -93,6 +101,9 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     if(!force&&Date.now()-lastRead<3000)return
     needRead=true
     retry=0
+    // A different tab may have reconnected since this one lost access.
+    // Check the local grant only. Never repeat blocked Google prompts.
+    if(tried&&!connected())return sync()
     schedule()
   }
   function afterEditing(){
@@ -116,11 +127,11 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     const start=store.state
     if(!reading&&(!start.dirty||!writable(store,start)||blank))return
     if(reading&&!interactive&&editing()){delayed=true;return}
-    if(!connected()&&tried&&!interactive)return
     clearTimeout(timer)
     delayed=false
     busy=true
-    phase=reading?'Checking…':'Saving…'
+    const cacheOnly=!connected()&&tried&&!interactive
+    phase=cacheOnly?'':reading?'Checking…':'Saving…'
     failed=''
     notify()
     let nextDelay=null
@@ -129,8 +140,13 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
         tried=true
         const api=createSheets(saved)
         if(interactive||!await api.restore()){
+          if(cacheOnly){
+            prepareGoogle().catch(()=>{})
+            return
+          }
           if(!globalThis.google?.accounts?.oauth2)await prepareGoogle()
           await api.authorize(!interactive)
+          await api.persist()
         }
         client=api
         armExpiry()
@@ -154,7 +170,10 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
       if(connected()){
         failed=error.message||'Unable to reach Sheets. Your draft is still here.'
         if(retry<retries.length)nextDelay=retries[retry++]
-      }else if(interactive)toast(error.message)
+      }else{
+        if(online()&&!privateBook)prepareGoogle().catch(()=>{})
+        if(interactive)toast(error.message)
+      }
     }finally{
       busy=false
       phase=''
@@ -173,6 +192,7 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     await prepareGoogle()
     prepared=config
     modal('Authorize Google',`<p>Use the account that owns the deployment. Google’s permission covers all spreadsheets you can access.</p>
+       <p>This device will keep encrypted Google access until it expires, for up to one hour. Use a device you trust.</p>
        <p>Edits to a connected plan sync automatically. A new, empty sheet asks before the first upload.</p>
        <div class="actions">${btn('sheet-authorize','Authorize and read','save','primary')}${btn('sheet-options','Edit IDs',null,'secondary')}</div>`)
   }
@@ -188,14 +208,14 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     if(!result.plan&&!next.state.plan&&prior.state.plan)await next.save(prior.state.plan)
     if(!result.plan&&!next.state.plan)throw Error('The sheet is empty. Import a plan here or initialize the sheet from the local planner first.')
     await settle(next,result)
-    client?.disconnect()
+    await client?.disconnect()
     client=api
     saved=prepared
     active=tried=true
     needRead=delayed=false
     retry=0
     failed=''
-    remember(saved)
+    if(remember(saved))await client.persist()
     armExpiry()
     close()
     await replaceStore(next)
@@ -256,9 +276,11 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
           if(!getStore().state.persisted&&getStore().state.dirty)throw Error('Export this draft before switching plans. Browser storage is unavailable.')
           clearTimeout(timer)
           clearTimeout(expiryTimer)
-          client?.disconnect()
-          remember(saved,false)
           active=false
+          remember(saved,false)
+          await client?.disconnect()
+          client=null
+          await forgetSession()
           close()
           await replaceStore(null)
           return toast('Local plan restored. Your sheet draft stays on this device.')
@@ -278,9 +300,6 @@ export async function syncController({modal,close,toast,replaceStore,getStore,op
     }
   }
   function start(){
-    if(!privateBook)window.addEventListener('pagehide',event=>{
-      if(!event.persisted&&connected())client.leaving()
-    })
     dialog.addEventListener('close',afterEditing)
     document.addEventListener('focusout',()=>{if(delayed)setTimeout(afterEditing,0)})
     document.addEventListener('pointerup',()=>{if(delayed)setTimeout(afterEditing,0)})

@@ -1,10 +1,11 @@
-// Only previously connected devices try to resume. Tokens stay in memory.
+// Only previously connected devices try to resume Google access.
 import { validate } from './engine.js'
 import { openStore } from './storage.js'
+import { clearGrant, restoreGrant, storeGrant } from './session.js'
 
 const scope = 'https://www.googleapis.com/auth/spreadsheets'
 const key = 'ranch-fieldbook:connection:' + new URL('../', import.meta.url).pathname
-const ticketKey=key+':reload'
+export const forgetSession=()=>clearGrant(key)
 export function settings(clientId, deploymentId) {
   if (!/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId || ''))
     throw Error('Enter the web client ID ending in .apps.googleusercontent.com.')
@@ -90,39 +91,26 @@ export async function prepareGoogle(){
 
 export function createSheets(config,fetcher=globalThis.fetch) {
   const {clientId,deploymentId}=settings(config.clientId,config.deploymentId)
-  let token='', expiry=0
-  function disconnect(){token='';expiry=0}
+  const binding=[clientId,deploymentId,scope]
+  let token='',expiry=0,grantId=null
   const connected=()=>!!token&&Date.now()<expiry
-
-  // Hand off a still-valid grant on a same-tab reload. Only a one-use random
-  // ticket enters tab storage. There is no token in storage, URLs or caches.
-  function leaving(){
-    try {
-      const worker=navigator.serviceWorker?.controller
-      if(!worker||!connected())return
-      const ticket=crypto.randomUUID()
-      sessionStorage.setItem(ticketKey,ticket)
-      worker.postMessage({kind:'fieldbook-leave',ticket,clientId,deploymentId,token,expiry})
-    }catch{/* The next page can use Google authorization instead. */}
+  async function disconnect(){
+    const id=grantId
+    token=''
+    expiry=0
+    grantId=null
+    if(id)await clearGrant(key,id)
+  }
+  async function persist(){
+    if(connected()&&!grantId)grantId=await storeGrant(key,binding,token,expiry)
   }
   async function restore(){
-    try {
-      const ticket=sessionStorage.getItem(ticketKey)
-      sessionStorage.removeItem(ticketKey)
-      const worker=navigator.serviceWorker?.controller
-      if(!ticket||!worker||performance.getEntriesByType('navigation')[0]?.type!=='reload')return false
-      const {port1,port2}=new MessageChannel()
-      const grant=await new Promise(resolve=>{
-        const timeout=setTimeout(()=>resolve(null),600)
-        port1.onmessage=event=>{clearTimeout(timeout);resolve(event.data)}
-        worker.postMessage({kind:'fieldbook-resume',ticket,clientId,deploymentId},[port2])
-      })
-      port1.close()
-      if(!grant?.token||!(grant.expiry>Date.now()))return false
-      token=grant.token
-      expiry=grant.expiry
-      return true
-    }catch{return false}
+    const grant=await restoreGrant(key,binding)
+    if(!grant)return false
+    token=grant.token
+    expiry=grant.expiry
+    grantId=grant.id
+    return connected()
   }
   // On boot, ask only for an existing grant. If a browser blocks the popup
   // or Google needs interaction, the user can reconnect from a direct tap.
@@ -145,9 +133,11 @@ export function createSheets(config,fetcher=globalThis.fetch) {
             finish(Error('Google did not grant the required Sheets access. Your draft is unchanged.'))
             return
           }
-          expiry=Date.now()+Math.max(0,Number(result.expires_in)-60)*1000
-          if(!(expiry>Date.now()))return finish(Error('Google access expired. Reconnect to continue.'))
+          const seconds=Number(result.expires_in)
+          if(!Number.isFinite(seconds)||seconds<=0)return finish(Error('Google access expired. Reconnect to continue.'))
+          expiry=Date.now()+Math.min(3600,seconds)*1000
           token=result.access_token
+          grantId=null
           finish()
         }
       })
@@ -168,15 +158,15 @@ export function createSheets(config,fetcher=globalThis.fetch) {
         body:JSON.stringify({function:fn,parameters}),
         credentials:'omit',cache:'no-store',signal:controller.signal
       })
-      body=await response.json()
+      if(response.status!==401&&response.status!==403)body=await response.json()
     } catch {
       throw Error('Could not confirm the Google response. Refresh from Sheets before retrying. Your local copy is unchanged.')
     } finally { clearTimeout(timeout) }
-    if(response.status===401){
-      disconnect()
+    if(response.status===401||response.status===403){
+      await disconnect()
+      if(response.status===403)throw Error('Google denied access. Check the account, shared Cloud project, API permissions and deployment.')
       throw Error('Your Google session expired. Reconnect to continue.')
     }
-    if(response.status===403)throw Error('Google denied access. Check the account, shared Cloud project, API permissions and deployment.')
     if(!response.ok||body.error)throw Error(body.error?.details?.[0]?.errorMessage || body.error?.message || 'Apps Script could not complete the request.')
     return checkedResult(body.response?.result)
   }
@@ -186,5 +176,5 @@ export function createSheets(config,fetcher=globalThis.fetch) {
     if(!revision)throw Error('Read the spreadsheet before saving.')
     return run('saveFieldbook',[plan,revision])
   }
-  return {authorize,connected,disconnect,leaving,restore,expiresIn:()=>Math.max(0,expiry-Date.now()),load:()=>run('loadFieldbook'),save}
+  return {authorize,connected,disconnect,persist,restore,remembered:()=>!!grantId,expiresIn:()=>Math.max(0,expiry-Date.now()),load:()=>run('loadFieldbook'),save}
 }
